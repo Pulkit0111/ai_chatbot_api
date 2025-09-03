@@ -1,186 +1,141 @@
 """
-Main FastAPI application for the LangGraph Chatbot API Service
+Simple AI Chatbot API - Perfect for 1.5 hour beginner workshop
+Built with FastAPI and LangGraph + OpenAI
 """
 import os
-import asyncio
-from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from dotenv import load_dotenv
-from datetime import datetime
 
-from session_manager import SessionManager
-from chatbot_service import ChatbotService
-from endpoints import router, initialize_services
-from models import ErrorResponse, ErrorDetail
+# LangGraph and OpenAI imports
+from langchain_openai import ChatOpenAI
+from langgraph.graph import StateGraph, START, END
+from langgraph.graph.message import add_messages
+from typing import Annotated, TypedDict
 
 # Load environment variables
 load_dotenv()
 
-# Global service instances
-session_manager_instance: SessionManager = None
-chatbot_service_instance: ChatbotService = None
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Lifespan context manager for startup and shutdown events"""
-    # Startup
-    global session_manager_instance, chatbot_service_instance
-    
-    # Initialize services
-    try:
-        # Get OpenAI API key
-        openai_api_key = os.getenv("OPENAI_API_KEY")
-        if not openai_api_key:
-            raise ValueError("OPENAI_API_KEY environment variable is required")
-        
-        # Initialize session manager
-        session_timeout_hours = int(os.getenv("SESSION_TIMEOUT_HOURS", "1"))
-        session_manager_instance = SessionManager(session_timeout_hours=session_timeout_hours)
-        
-        # Initialize chatbot service
-        model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-        temperature = float(os.getenv("OPENAI_TEMPERATURE", "0"))
-        chatbot_service_instance = ChatbotService(
-            openai_api_key=openai_api_key,
-            model=model,
-            temperature=temperature
-        )
-        
-        # Initialize endpoints with service instances
-        initialize_services(session_manager_instance, chatbot_service_instance)
-        
-        print(f"✅ Chatbot API Service initialized successfully")
-        print(f"   - Model: {model}")
-        print(f"   - Temperature: {temperature}")
-        print(f"   - Session timeout: {session_timeout_hours} hours")
-        
-        # Start background task for session cleanup
-        cleanup_task = asyncio.create_task(session_cleanup_task())
-        
-    except Exception as e:
-        print(f"❌ Failed to initialize services: {str(e)}")
-        raise
-    
-    yield
-    
-    # Shutdown
-    try:
-        cleanup_task.cancel()
-        print("🛑 Chatbot API Service shutting down...")
-    except Exception as e:
-        print(f"⚠️  Error during shutdown: {str(e)}")
-
-
-async def session_cleanup_task():
-    """Background task to cleanup expired sessions"""
-    while True:
-        try:
-            if session_manager_instance:
-                cleaned_count = session_manager_instance.cleanup_expired_sessions()
-                if cleaned_count > 0:
-                    print(f"🧹 Cleaned up {cleaned_count} expired sessions")
-            
-            # Run cleanup every 30 minutes
-            await asyncio.sleep(1800)
-            
-        except asyncio.CancelledError:
-            print("🛑 Session cleanup task cancelled")
-            break
-        except Exception as e:
-            print(f"⚠️  Error in session cleanup: {str(e)}")
-            await asyncio.sleep(60)  # Wait 1 minute before retrying
-
-
 # Create FastAPI app
 app = FastAPI(
-    title="LangGraph Chatbot API",
-    description="A simple REST API service for the LangGraph chatbot using OpenAI GPT-4o-mini",
-    version="1.0.0",
-    lifespan=lifespan
+    title="Simple AI Chatbot API",
+    description="A beginner-friendly AI chatbot API using FastAPI and LangGraph",
+    version="1.0.0"
 )
 
-# Add CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Configure this properly for production
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Pydantic models for request/response
+class ChatRequest(BaseModel):
+    message: str
 
-# Include API routes
-app.include_router(router)
+class ChatResponse(BaseModel):
+    response: str
 
+class HealthResponse(BaseModel):
+    status: str
 
-# Global exception handler
-@app.exception_handler(HTTPException)
-async def http_exception_handler(request, exc):
-    """Handle HTTP exceptions and return standardized error format"""
-    error_response = ErrorResponse(
-        error=ErrorDetail(
-            code=f"HTTP_{exc.status_code}",
-            message=exc.detail,
-            details=None
-        ),
-        timestamp=datetime.utcnow()
-    )
-    return JSONResponse(
-        status_code=exc.status_code,
-        content=error_response.model_dump(mode='json')
-    )
+class ErrorResponse(BaseModel):
+    error: str
 
+# Initialize OpenAI and LangGraph
+def initialize_chatbot():
+    """Initialize the LangGraph chatbot"""
+    try:
+        # Get API key
+        openai_api_key = os.getenv("OPENAI_API_KEY")
+        if not openai_api_key:
+            raise ValueError("OPENAI_API_KEY not found in environment variables")
+        
+        # Initialize OpenAI LLM
+        llm = ChatOpenAI(
+            model="gpt-4o-mini",
+            temperature=0,
+            api_key=openai_api_key
+        )
+        
+        # Define state for LangGraph
+        class ChatBotState(TypedDict):
+            messages: Annotated[list, add_messages]
+        
+        # Define chat function
+        def chat(state: ChatBotState) -> ChatBotState:
+            messages = state["messages"]
+            response = llm.invoke(messages)
+            return {"messages": [response]}
+        
+        # Create and compile the graph
+        graph = StateGraph(ChatBotState)
+        graph.add_node("Chat", chat)
+        graph.add_edge(START, "Chat")
+        graph.add_edge("Chat", END)
+        
+        return graph.compile()
+        
+    except Exception as e:
+        print(f"Error initializing chatbot: {e}")
+        return None
 
-@app.exception_handler(Exception)
-async def general_exception_handler(request, exc):
-    """Handle general exceptions"""
-    error_response = ErrorResponse(
-        error=ErrorDetail(
-            code="INTERNAL_SERVER_ERROR",
-            message="An unexpected error occurred",
-            details=str(exc) if os.getenv("DEBUG", "false").lower() == "true" else None
-        ),
-        timestamp=datetime.utcnow()
-    )
-    return JSONResponse(
-        status_code=500,
-        content=error_response.model_dump(mode='json')
-    )
+# Initialize the chatbot
+chatbot = initialize_chatbot()
 
+# API Endpoints
 
-# Root endpoint
 @app.get("/")
 async def root():
-    """Root endpoint with API information"""
-    return {
-        "message": "LangGraph Chatbot API Service",
-        "version": "1.0.0",
-        "docs": "/docs",
-        "health": "/api/health",
-        "timestamp": datetime.utcnow()
-    }
+    """Root endpoint - Welcome message"""
+    return {"message": "AI Chatbot API is running!"}
 
+@app.post("/chat")
+async def chat_endpoint(request: ChatRequest):
+    """Chat with the AI"""
+    try:
+        # Validate input
+        if not request.message or not request.message.strip():
+            raise HTTPException(status_code=400, detail="Message is required")
+        
+        # Check if chatbot is initialized
+        if chatbot is None:
+            return {"error": "AI service unavailable"}
+        
+        # Get AI response
+        result = chatbot.invoke({"messages": [{"role": "human", "content": request.message}]})
+        
+        # Extract response
+        if result and "messages" in result and result["messages"]:
+            ai_message = result["messages"][-1]
+            if hasattr(ai_message, 'content'):
+                response_text = ai_message.content
+            else:
+                response_text = str(ai_message)
+        else:
+            response_text = "I'm sorry, I couldn't generate a response."
+        
+        return {"response": response_text}
+        
+    except HTTPException:
+        # Re-raise HTTP exceptions
+        raise
+    except Exception as e:
+        # Handle any other errors
+        print(f"Error in chat endpoint: {e}")
+        return {"error": "Something went wrong"}
+
+# Error handler for validation errors
+@app.exception_handler(422)
+async def validation_exception_handler(request, exc):
+    """Handle validation errors"""
+    return {"error": "Invalid request format"}
 
 if __name__ == "__main__":
     import uvicorn
     
-    # Configuration
-    host = os.getenv("HOST", "0.0.0.0")
-    port = int(os.getenv("PORT", "8000"))
-    debug = os.getenv("DEBUG", "false").lower() == "true"
-    
-    print(f"🚀 Starting LangGraph Chatbot API Service...")
-    print(f"   - Host: {host}")
-    print(f"   - Port: {port}")
-    print(f"   - Debug: {debug}")
-    print(f"   - Docs: http://{host}:{port}/docs")
+    print("🚀 Starting Simple AI Chatbot API...")
+    print("📚 Visit http://localhost:8000/docs for interactive documentation")
+    print("🏥 Health check: http://localhost:8000/health")
+    print("💬 Chat endpoint: POST http://localhost:8000/chat")
     
     uvicorn.run(
         "main:app",
-        host=host,
-        port=port,
-        reload=debug,
-        log_level="info"
+        host="0.0.0.0",
+        port=8000,
+        reload=True
     )
