@@ -3,7 +3,7 @@ Pydantic models for request/response validation
 """
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from enum import Enum
 
 
@@ -13,6 +13,8 @@ class MessageRole(str, Enum):
 
 
 class ChatMessage(BaseModel):
+    model_config = ConfigDict(json_encoders={datetime: lambda v: v.isoformat()})
+    
     role: MessageRole
     content: str
     timestamp: datetime = Field(default_factory=datetime.utcnow)
@@ -24,23 +26,31 @@ class ChatRequest(BaseModel):
 
 
 class ChatResponse(BaseModel):
+    model_config = ConfigDict(json_encoders={datetime: lambda v: v.isoformat()})
+    
     response: str = Field(..., description="Chatbot response")
     session_id: str = Field(..., description="Session ID for this conversation")
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 
 class SessionCreateResponse(BaseModel):
+    model_config = ConfigDict(json_encoders={datetime: lambda v: v.isoformat()})
+    
     session_id: str = Field(..., description="Unique session identifier")
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class SessionResponse(BaseModel):
+    model_config = ConfigDict(json_encoders={datetime: lambda v: v.isoformat()})
+    
     session_id: str = Field(..., description="Session identifier")
     messages: List[ChatMessage] = Field(..., description="List of messages in the session")
     created_at: datetime = Field(..., description="Session creation timestamp")
 
 
 class HealthResponse(BaseModel):
+    model_config = ConfigDict(json_encoders={datetime: lambda v: v.isoformat()})
+    
     status: str = Field(..., description="Service health status")
     timestamp: datetime = Field(default_factory=datetime.utcnow)
     version: str = Field(default="1.0.0", description="API version")
@@ -53,5 +63,7 @@ class ErrorDetail(BaseModel):
 
 
 class ErrorResponse(BaseModel):
+    model_config = ConfigDict(json_encoders={datetime: lambda v: v.isoformat()})
+    
     error: ErrorDetail
     timestamp: datetime = Field(default_factory=datetime.utcnow)
