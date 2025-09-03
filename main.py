@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
+from langgraph.checkpoint.sqlite import SqliteSaver
 from typing import Annotated, TypedDict
 
 # Load environment variables
@@ -36,9 +37,14 @@ class HealthResponse(BaseModel):
 class ErrorResponse(BaseModel):
     error: str
 
-# Initialize OpenAI and LangGraph
+# Global variables for memory and chatbot
+memory_saver = None
+chatbot = None
+
+# Initialize OpenAI and LangGraph with Memory
 def initialize_chatbot():
-    """Initialize the LangGraph chatbot"""
+    """Initialize the LangGraph chatbot with SQLite memory"""
+    global memory_saver, chatbot
     try:
         # Get API key
         openai_api_key = os.getenv("OPENAI_API_KEY")
@@ -62,20 +68,35 @@ def initialize_chatbot():
             response = llm.invoke(messages)
             return {"messages": [response]}
         
-        # Create and compile the graph
+        # Create the graph
         graph = StateGraph(ChatBotState)
         graph.add_node("Chat", chat)
         graph.add_edge(START, "Chat")
         graph.add_edge("Chat", END)
         
-        return graph.compile()
+        # Initialize SQLite memory (simplified approach)
+        import sqlite3
+        conn = sqlite3.connect("conversation.db", check_same_thread=False)
+        memory_saver = SqliteSaver(conn)
+        
+        # Compile graph with memory
+        chatbot = graph.compile(checkpointer=memory_saver)
+        
+        return True
         
     except Exception as e:
         print(f"Error initializing chatbot: {e}")
-        return None
+        return False
 
 # Initialize the chatbot
-chatbot = initialize_chatbot()
+initialize_chatbot()
+
+# Static configuration for memory (single thread for all conversations)
+config = {
+    "configurable": {
+        "thread_id": "1"
+    }
+}
 
 # API Endpoints
 
@@ -96,8 +117,11 @@ async def chat_endpoint(request: ChatRequest):
         if chatbot is None:
             return {"error": "AI service unavailable"}
         
-        # Get AI response
-        result = chatbot.invoke({"messages": [{"role": "human", "content": request.message}]})
+        # Get AI response with memory configuration
+        result = chatbot.invoke(
+            {"messages": [{"role": "human", "content": request.message}]}, 
+            config=config
+        )
         
         # Extract response
         if result and "messages" in result and result["messages"]:
